@@ -3,62 +3,103 @@ function doPost(e) {
     var payload = JSON.parse(e.postData.contents);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
 
-    // (a) Sector_Radar tab: create/update with incoming sector rankings
+    // (a) Sector_Radar tab: update only when non-empty sectors arrive
     var sectorSheet = ss.getSheetByName("Sector_Radar");
     if (!sectorSheet) {
       sectorSheet = ss.insertSheet("Sector_Radar");
       sectorSheet.appendRow(["Rank", "Sector", "3M RS", "6M RS", "Timestamp"]);
-      sectorSheet.getRange(1,1,1,5).setFontWeight("bold");
+      sectorSheet.getRange(1, 1, 1, 5).setFontWeight("bold");
     }
     var sectors = payload.sectors || [];
     if (sectors.length > 0) {
       sectorSheet.clearContents();
       sectorSheet.appendRow(["Rank", "Sector", "3M RS", "6M RS", "Timestamp"]);
-      sectorSheet.getRange(1,1,1,5).setFontWeight("bold");
+      sectorSheet.getRange(1, 1, 1, 5).setFontWeight("bold");
       for (var i = 0; i < sectors.length; i++) {
         var s = sectors[i];
-        sectorSheet.appendRow([i+1, s.sector, s.rs_3m, s.rs_6m, payload.timestamp]);
+        sectorSheet.appendRow([i + 1, s.sector, s.rs_3m, s.rs_6m, payload.timestamp]);
       }
     }
 
-    // (b) Insert non-duplicate candidates into empty rows of Bench_Watchlist (rows 2-21)
+    // (b) Bench_Watchlist (26-column exact schema: rows 2-21)
+    //     Input cols: A=Ticker(NSE:), B=Company, C=Live Price, D=Rev Growth(dec),
+    //                 E=OPM Status, F=Order Book, G=CFO & Debt, H=ROCE(dec),
+    //                 I=DMA Trend, J=RS vs Smallcap, K=Volume/VCP,
+    //                 L=Promoter/Pledge, M=FII/DII, N=Dilution/Audit, O=Kill-Switch, X=P/E
+    //     Formula cols (NEVER overwrite): P-W, Y-Z
     var bw = ss.getSheetByName("Bench_Watchlist");
-    if (!bw) { return ContentService.createTextOutput(JSON.stringify({ok:false,error:"Bench_Watchlist missing"})).setMimeType(ContentService.MimeType.JSON); }
-    var valOrEmpty = function(v) { return (v !== undefined && v !== null) ? v : ""; };
-    var candidates = payload.candidates || [];
-    var existing = {};
-    for (var r = 2; r <= 21; r++) {
-      var t = bw.getRange(r, 2).getValue(); // Col B ticker
-      if (t) existing[String(t).toUpperCase()] = r;
+    if (!bw) {
+      return ContentService.createTextOutput(JSON.stringify({ ok: false, error: "Bench_Watchlist missing" }))
+        .setMimeType(ContentService.MimeType.JSON);
     }
+
+    var isPresent = function(v) { return v !== undefined && v !== null && v !== ""; };
+    var setIfPresent = function(row, col, v) {
+      if (isPresent(v)) bw.getRange(row, col).setValue(v);
+    };
+
+    var existing = {};
     var emptyRows = [];
     for (var r = 2; r <= 21; r++) {
-      if (!bw.getRange(r, 2).getValue()) emptyRows.push(r);
+      var raw = String(bw.getRange(r, 1).getValue() || "").trim().toUpperCase();
+      if (raw) {
+        var clean = raw.replace(/^NSE:/, "");
+        existing[clean] = r;
+      } else {
+        emptyRows.push(r);
+      }
     }
+
+    var candidates = payload.candidates || [];
     var inserted = 0;
-    for (var c = 0; c < candidates.length && emptyRows.length; c++) {
+    var updated = 0;
+
+    for (var c = 0; c < candidates.length; c++) {
       var cand = candidates[c];
-      var ticker = String(cand.ticker || "").toUpperCase();
-      if (!ticker || existing[ticker]) continue;
-      var row = emptyRows.shift();
-      // A, B, D, E, G, H, L, M, N, O="No", V="No", X
-      bw.getRange(row, 1).setValue(valOrEmpty(cand.rank));
-      bw.getRange(row, 2).setValue(ticker);
-      bw.getRange(row, 4).setValue(valOrEmpty(cand.sector));
-      bw.getRange(row, 5).setValue(valOrEmpty(cand.rs_6m));
-      bw.getRange(row, 7).setValue(valOrEmpty(cand.revenue_growth));
-      bw.getRange(row, 8).setValue(valOrEmpty(cand.roe));
-      bw.getRange(row, 12).setValue(valOrEmpty(cand.de));
-      bw.getRange(row, 13).setValue(valOrEmpty(cand.peg));
-      bw.getRange(row, 14).setValue(valOrEmpty(cand.price));
-      bw.getRange(row, 15).setValue("No");
-      bw.getRange(row, 22).setValue("No");
-      bw.getRange(row, 24).setValue(payload.timestamp);
-      existing[ticker] = row;
-      inserted++;
+      var sym = String(cand.ticker || "").trim().toUpperCase().replace(/^NSE:/, "");
+      if (!sym) continue;
+
+      var row = existing[sym];
+      var isNew = false;
+      if (!row) {
+        if (emptyRows.length === 0) continue;
+        row = emptyRows.shift();
+        isNew = true;
+        bw.getRange(row, 1).setValue(cand.nse_ticker || ("NSE:" + sym));
+        if (isPresent(cand.company)) bw.getRange(row, 2).setValue(cand.company);
+      }
+
+      // Auto-refresh price & scanner-computed fundamental/momentum inputs
+      setIfPresent(row, 3, cand.price);            // C: Live Price (₹)
+      setIfPresent(row, 4, cand.rev_growth_dec);   // D: Rev Growth YoY (decimal)
+      setIfPresent(row, 5, cand.opm_status);       // E: OPM Status (High/Mid/Low)
+      // F (Order Book): never overwrite manually curated values with blanks
+      setIfPresent(row, 7, cand.cfo_debt);         // G: CFO & Debt (Strong/Avg/Weak)
+      setIfPresent(row, 8, cand.roce_dec);         // H: ROCE (decimal)
+      setIfPresent(row, 9, cand.dma_trend);        // I: DMA Trend (Above Both/Above 200/Below Both)
+      setIfPresent(row, 10, cand.rs_vs_smallcap);  // J: RS vs Smallcap (Beat/Inline/Lag)
+      setIfPresent(row, 11, cand.volume_vcp);      // K: Volume / VCP (Breakout/Normal/Distribution)
+      // L, M, N: NSE filing / governance columns — only update if provided
+      setIfPresent(row, 12, cand.promoter_pledge);
+      setIfPresent(row, 13, cand.fii_dii);
+      setIfPresent(row, 14, cand.dilution_audit);
+      if (isNew) {
+        bw.getRange(row, 15).setValue(isPresent(cand.kill_switch) ? cand.kill_switch : "No");
+      }
+      setIfPresent(row, 24, cand.pe_ratio);        // X: P/E Ratio
+
+      if (isNew) {
+        existing[sym] = row;
+        inserted++;
+      } else {
+        updated++;
+      }
     }
-    return ContentService.createTextOutput(JSON.stringify({ok:true, inserted:inserted})).setMimeType(ContentService.MimeType.JSON);
+
+    return ContentService.createTextOutput(JSON.stringify({ ok: true, inserted: inserted, updated: updated }))
+      .setMimeType(ContentService.MimeType.JSON);
   } catch (err) {
-    return ContentService.createTextOutput(JSON.stringify({ok:false,error:String(err)})).setMimeType(ContentService.MimeType.JSON);
+    return ContentService.createTextOutput(JSON.stringify({ ok: false, error: String(err) }))
+      .setMimeType(ContentService.MimeType.JSON);
   }
 }
