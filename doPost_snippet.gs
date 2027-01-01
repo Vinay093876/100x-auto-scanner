@@ -61,9 +61,21 @@ function doPost(e) {
       if (isPresent(v)) bw.getRange(row, col).setValue(v);
     };
 
+    // Skip tickers already held/tracked in Scorecard to prevent duplicates (e.g. SYRMA)
+    var scorecardSet = {};
+    var sc = ss.getSheetByName("Scorecard");
+    if (sc) {
+      var scVals = sc.getRange(2, 1, 20, 1).getValues();
+      for (var sr = 0; sr < scVals.length; sr++) {
+        var scSym = String(scVals[sr][0] || "").trim().toUpperCase().replace(/^NSE:/, "");
+        if (scSym) scorecardSet[scSym] = true;
+      }
+    }
+
+    var lastRow = Math.max(25, Math.min(30, bw.getMaxRows()));
     var existing = {};
     var emptyRows = [];
-    for (var r = 2; r <= 21; r++) {
+    for (var r = 2; r <= lastRow; r++) {
       var raw = String(bw.getRange(r, 1).getValue() || "").trim().toUpperCase();
       if (raw) {
         var clean = raw.replace(/^NSE:/, "");
@@ -76,11 +88,16 @@ function doPost(e) {
     var candidates = payload.candidates || [];
     var inserted = 0;
     var updated = 0;
+    var skippedScorecard = 0;
 
     for (var c = 0; c < candidates.length; c++) {
       var cand = candidates[c];
       var sym = String(cand.ticker || "").trim().toUpperCase().replace(/^NSE:/, "");
       if (!sym) continue;
+      if (scorecardSet[sym]) {
+        skippedScorecard++;
+        continue;
+      }
 
       var row = existing[sym];
       var isNew = false;
