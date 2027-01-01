@@ -61,7 +61,7 @@ class NSESession:
         if self._warmed:
             return True
         try:
-            r = self.session.get(NSE_HOME, timeout=10)
+            r = self.session.get(NSE_HOME, timeout=5)
             if r.status_code == 200:
                 self._warmed = True
                 return True
@@ -87,7 +87,7 @@ class NSESession:
             return out
         try:
             url = NSE_SHP_API.format(symbol=symbol.strip().upper())
-            r = self.session.get(url, timeout=10)
+            r = self.session.get(url, timeout=5)
             if r.status_code != 200:
                 return out
             rows = r.json()
