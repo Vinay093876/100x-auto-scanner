@@ -42,6 +42,7 @@ BENCHMARK_LABEL = "NSE:HDFCSML250"
 MIN_ADTV_CR = 10.0                   # ₹10 Crore 20-day average daily turnover
 MIN_RS_6M = 0.05                     # > +5% 6M relative strength vs benchmark
 SCAN_LIMIT = 750                     # Full Nifty Total Market 750 coverage
+DEEP_SCAN_LIMIT = 35                 # Pass-2 deep fundamental/news cap (fast <2 min runtime)
 CANDIDATE_LIMIT = 15
 
 SECTOR_INDICES = {
@@ -499,14 +500,12 @@ def main():
     for i, s in enumerate(top_3_sectors, 1):
         print(f"      {i}. {s['sector']:<10} | 3M RS: {s['rs_3m']:>6}% | 6M RS: {s['rs_6m']:>6}%")
 
-    # 4. Candidate Discovery (Nifty 750, ₹10 Cr ADTV, Trend + RS + Fundamentals + News Kill-Switch)
-    print(f"\n[4/4] Scanning up to {min(len(universe), SCAN_LIMIT)} stocks (ADTV >= ₹{MIN_ADTV_CR:.0f} Cr)...")
-    nse_session = NSESession()
-    candidates = []
-    batch_size = 30
+    # 4. Two-Pass Candidate Discovery (Fast <2 min runtime)
+    print(f"\n[4/4] Pass 1: Screening up to {min(len(universe), SCAN_LIMIT)} stocks (ADTV >= ₹{MIN_ADTV_CR:.0f} Cr)...")
+    shortlist = []
+    batch_size = 50
     processed_count = 0
     liquidity_passed = 0
-    tech_passed = 0
 
     for i in range(0, min(len(universe), SCAN_LIMIT), batch_size):
         batch = universe[i : i + batch_size]
@@ -529,71 +528,86 @@ def main():
             rs6 = get_rs(df, bench, 126)
             if rs6 <= MIN_RS_6M:
                 continue
-            tech_passed += 1
 
-            vol_vcp = classify_volume_vcp(df)
-            rs_label = classify_rs_label(rs6)
-            f = fundamentals_and_governance(ticker, nse_session)
-
-            if f["rev"] is not None and f["rev"] < 0.10:
-                continue
-            if f["de"] is not None and not (0.0 <= f["de"] < 1.5):
-                continue
-
-            # Strict Valuation Guard (aligned with Scorecard Col Y Bubble rules)
-            eff_peg = None
-            if f["pe"] is not None:
-                if f["pe"] > 100.0:
-                    continue
-                if f["rev"] is not None and f["rev"] > 0:
-                    eff_peg = round(f["pe"] / (f["rev"] * 100.0), 2)
-                    if eff_peg > 2.5:
-                        continue
-
-            top_sector_names = {s["sector"].lower() for s in top_3_sectors}
-            in_hot_sector = any(ts in f["sector"].lower() for ts in top_sector_names if ts)
-
-            news = {"news_score": 50, "catalyst_hits": 0, "order_win_signal": False, "red_flag_count": 0, "red_flag_headline": ""}
-            if not args.skip_news:
-                news = scan_stock_news(ticker, f["company"])
-
-            # Hard Kill-Switch if severe governance / legal / auditor red flag in news
-            kill_switch = "Yes" if news["red_flag_count"] > 0 else "No"
-            price = f["price"] if f["price"] > 0 else float(_extract_close(df).iloc[-1])
-
-            candidates.append({
+            shortlist.append({
                 "ticker": ticker,
-                "nse_ticker": f"NSE:{ticker}",
-                "company": f["company"],
-                "sector": f["sector"],
-                "hot_sector": in_hot_sector,
-                "price": round(price, 2),
-                "adtv_cr": round(adtv_cr, 2),
-                "rs_6m": round(rs6 * 100, 2),
-                "rev_growth_dec": f["rev"],                       # Col D (decimal)
-                "revenue_growth": round(f["rev"] * 100, 1) if f["rev"] is not None else "",
-                "opm_status": f["opm_status"],                    # Col E
-                "order_book": "",                                 # Col F (exact value from filings only)
-                "order_win_signal": news["order_win_signal"],     # News hint for Col F review
-                "cfo_debt": f["cfo_debt"],                        # Col G
-                "roce_dec": f["roce"],                            # Col H (decimal)
-                "dma_trend": dma_trend,                           # Col I
-                "rs_vs_smallcap": rs_label,                       # Col J
-                "volume_vcp": vol_vcp,                            # Col K
-                "promoter_pledge": f["promoter_pledge"],          # Col L (NSE SHP / Screener fallback)
-                "fii_dii": f["fii_dii"],                          # Col M (NSE SHP / Screener fallback)
-                "dilution_audit": f["dilution_audit"],            # Col N (real share count YoY check)
-                "kill_switch": kill_switch,                       # Col O (news red-flag check)
-                "pe_ratio": f["pe"],                              # Col X
-                "de": f["de"],
-                "peg": eff_peg if eff_peg is not None else f["peg"],
-                "news_score": news["news_score"],
-                "catalyst_hits": news["catalyst_hits"],
-                "red_flag_headline": news["red_flag_headline"],
+                "adtv_cr": adtv_cr,
+                "dma_trend": dma_trend,
+                "rs6": rs6,
+                "vol_vcp": classify_volume_vcp(df),
+                "last_close": float(_extract_close(df).iloc[-1]),
             })
 
         processed_count += len(batch)
-        print(f"      Processed {processed_count}/{min(len(universe), SCAN_LIMIT)} (ADTV ok: {liquidity_passed}, Tech ok: {tech_passed})...")
+        print(f"      Pass 1: {processed_count}/{min(len(universe), SCAN_LIMIT)} (ADTV ok: {liquidity_passed}, Tech ok: {len(shortlist)})...")
+
+    shortlist.sort(key=lambda x: x["rs6"], reverse=True)
+    deep_targets = shortlist[:DEEP_SCAN_LIMIT]
+    print(f"\n      Pass 2: Deep fundamentals/governance/news scan on Top {len(deep_targets)} leaders...")
+
+    nse_session = NSESession()
+    candidates = []
+    top_sector_names = {s["sector"].lower() for s in top_3_sectors}
+
+    for item in deep_targets:
+        ticker = item["ticker"]
+        rs6 = item["rs6"]
+        f = fundamentals_and_governance(ticker, nse_session)
+
+        if f["rev"] is not None and f["rev"] < 0.10:
+            continue
+        if f["de"] is not None and not (0.0 <= f["de"] < 1.5):
+            continue
+
+        # Strict Valuation Guard (aligned with Scorecard Col Y Bubble rules)
+        eff_peg = None
+        if f["pe"] is not None:
+            if f["pe"] > 100.0:
+                continue
+            if f["rev"] is not None and f["rev"] > 0:
+                eff_peg = round(f["pe"] / (f["rev"] * 100.0), 2)
+                if eff_peg > 2.5:
+                    continue
+
+        in_hot_sector = any(ts in f["sector"].lower() for ts in top_sector_names if ts)
+
+        news = {"news_score": 50, "catalyst_hits": 0, "order_win_signal": False, "red_flag_count": 0, "red_flag_headline": ""}
+        if not args.skip_news:
+            news = scan_stock_news(ticker, f["company"])
+
+        kill_switch = "Yes" if news["red_flag_count"] > 0 else "No"
+        price = f["price"] if f["price"] > 0 else item["last_close"]
+
+        candidates.append({
+            "ticker": ticker,
+            "nse_ticker": f"NSE:{ticker}",
+            "company": f["company"],
+            "sector": f["sector"],
+            "hot_sector": in_hot_sector,
+            "price": round(price, 2),
+            "adtv_cr": round(item["adtv_cr"], 2),
+            "rs_6m": round(rs6 * 100, 2),
+            "rev_growth_dec": f["rev"],                       # Col D (decimal)
+            "revenue_growth": round(f["rev"] * 100, 1) if f["rev"] is not None else "",
+            "opm_status": f["opm_status"],                    # Col E
+            "order_book": "",                                 # Col F (exact value from filings only)
+            "order_win_signal": news["order_win_signal"],     # News hint for Col F review
+            "cfo_debt": f["cfo_debt"],                        # Col G
+            "roce_dec": f["roce"],                            # Col H (decimal)
+            "dma_trend": item["dma_trend"],                   # Col I
+            "rs_vs_smallcap": classify_rs_label(rs6),         # Col J
+            "volume_vcp": item["vol_vcp"],                    # Col K
+            "promoter_pledge": f["promoter_pledge"],          # Col L (NSE SHP / Screener fallback)
+            "fii_dii": f["fii_dii"],                          # Col M (NSE SHP / Screener fallback)
+            "dilution_audit": f["dilution_audit"],            # Col N (real share count YoY check)
+            "kill_switch": kill_switch,                       # Col O (news red-flag check)
+            "pe_ratio": f["pe"],                              # Col X
+            "de": f["de"],
+            "peg": eff_peg if eff_peg is not None else f["peg"],
+            "news_score": news["news_score"],
+            "catalyst_hits": news["catalyst_hits"],
+            "red_flag_headline": news["red_flag_headline"],
+        })
 
     # Composite ranking: 6M RS + hot-sector boost + news interest + valuation bonus (red-flagged demoted)
     def _rank_key(x):

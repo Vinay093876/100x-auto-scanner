@@ -54,7 +54,7 @@ def _extract_shp_row(html: str, row_label: str) -> list[float]:
     return out
 
 
-def fetch_screener_fallback(symbol: str, sleep_sec: float = 0.4) -> dict:
+def fetch_screener_fallback(symbol: str, sleep_sec: float = 0.25) -> dict:
     """
     Fetch best-effort ROCE, P/E, Promoter/FII/DII trend from Screener.in public page.
     Returns dict with None/"" for anything unavailable.
@@ -72,7 +72,7 @@ def fetch_screener_fallback(symbol: str, sleep_sec: float = 0.4) -> dict:
     html = ""
     for url_tpl in (SCREENER_URL, SCREENER_ALT_URL):
         try:
-            r = requests.get(url_tpl.format(symbol=sym), headers=HEADERS, timeout=12)
+            r = requests.get(url_tpl.format(symbol=sym), headers=HEADERS, timeout=6)
             if r.status_code == 200 and "top-ratios" in r.text:
                 html = r.text
                 break

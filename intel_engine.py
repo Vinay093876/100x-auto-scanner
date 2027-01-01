@@ -52,7 +52,7 @@ ORDER_BOOK_KEYWORDS = (
 )
 
 
-def _fetch_rss_titles(query: str, limit: int = 12, timeout: int = 10) -> list[str]:
+def _fetch_rss_titles(query: str, limit: int = 12, timeout: int = 5) -> list[str]:
     """Fetch recent headline titles from Google News RSS (free, no API key)."""
     url = GNEWS_RSS_BASE.format(query=urllib.parse.quote(query))
     try:
