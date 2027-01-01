@@ -39,6 +39,8 @@ SECTOR_INDICES = {
 NSE_LIST_URLS = [
     "https://archives.nseindia.com/content/indices/ind_nifty500list.csv",
     "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv",
+    "https://archives.nseindia.com/content/indices/ind_niftymicrocap250list.csv",
+    "https://nsearchives.nseindia.com/content/indices/ind_niftymicrocap250list.csv",
 ]
 
 FALLBACK_UNIVERSE = [
@@ -148,18 +150,25 @@ def fetch_fundamentals(ticker: str):
     return res
 
 def load_universe():
+    """Combine NSE 500 + Microcap 250 to reach 750-800 stocks."""
     print("[1/3] Fetching NSE Universe...")
+    all_symbols = []
     for url in NSE_LIST_URLS:
         try:
-            r = requests.get(url, timeout=10, headers={"User-Agent": "Mozilla/5.0"})
+            r = requests.get(url, timeout=15, headers={"User-Agent": "Mozilla/5.0"})
             if r.status_code == 200:
                 df = pd.read_csv(pd.io.common.StringIO(r.text))
                 sym_col = next((c for c in df.columns if "symbol" in c.lower()), df.columns[0])
-                list_500 = df[sym_col].dropna().astype(str).str.strip().tolist()
-                print(f"      NSE 500 list loaded ({len(list_500)} stocks)")
-                return list_500
-        except:
-            continue
+                symbols = df[sym_col].dropna().astype(str).str.strip().str.upper().tolist()
+                all_symbols.extend(symbols)
+                print(f"      Loaded {len(symbols)} symbols from {url.split('/')[-1]}")
+        except Exception as e:
+            print(f"      [!] Failed: {url.split('/')[-1]} ({e})")
+    # Deduplicate while preserving order
+    unique_symbols = list(dict.fromkeys(all_symbols))
+    if len(unique_symbols) >= 100:
+        print(f"      NSE combined universe: {len(unique_symbols)} stocks")
+        return unique_symbols
     print("      Using fallback universe (NSE Unreachable)")
     return FALLBACK_UNIVERSE
 
@@ -203,7 +212,7 @@ def main():
     candidates = []
     
     # Batch processing to prevent timeout/throttle (limited to top 250 for speed in GitHub Actions)
-    scan_limit = 250
+    scan_limit = 850
     batch_size = 50
     
     processed_count = 0
