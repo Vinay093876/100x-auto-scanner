@@ -21,6 +21,29 @@ function doPost(e) {
       }
     }
 
+    // (a2) Intel_Radar tab: Live Readiness Gate, Macro Flows & Govt/Mega-Trend Themes
+    var themes = payload.govt_themes || [];
+    var gate = payload.readiness_gate || null;
+    var macro = payload.macro_flows || null;
+    if (themes.length > 0 || gate || macro) {
+      var intel = ss.getSheetByName("Intel_Radar") || ss.insertSheet("Intel_Radar");
+      intel.clearContents();
+      intel.appendRow(["Category", "Metric / Theme", "Score / Value", "Details", "Timestamp"]);
+      intel.getRange(1, 1, 1, 5).setFontWeight("bold");
+      if (gate) {
+        intel.appendRow(["LIVE GATE", "Status", gate.status || "", "Days: " + (gate.days_tracked || 0) + "/" + (gate.min_days_required || 60) + " | Trades: " + (gate.closed_trades || 0), payload.timestamp]);
+        intel.appendRow(["LIVE GATE", "Post-Tax CAGR (%)", gate.post_tax_cagr_pct, "Target >= " + (gate.target_cagr_pct || 30) + "%", payload.timestamp]);
+        intel.appendRow(["LIVE GATE", "Max Drawdown (%)", gate.max_drawdown_pct, "Limit < " + (gate.max_allowed_dd_pct || 20) + "%", payload.timestamp]);
+      }
+      if (macro) {
+        intel.appendRow(["MACRO FLOW", "FII/DII Sentiment", macro.sentiment || "", macro.top_headline || "", payload.timestamp]);
+      }
+      for (var t = 0; t < themes.length; t++) {
+        var th = themes[t];
+        intel.appendRow(["TREND / GOVT", th.theme || "", th.theme_score || 0, th.sample_headline || "", payload.timestamp]);
+      }
+    }
+
     // (b) Bench_Watchlist (26-column exact schema: rows 2-21)
     //     Input cols: A=Ticker(NSE:), B=Company, C=Live Price, D=Rev Growth(dec),
     //                 E=OPM Status, F=Order Book, G=CFO & Debt, H=ROCE(dec),
