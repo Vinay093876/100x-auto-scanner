@@ -30,6 +30,7 @@ GOVT_THEMES = {
     "Railways": ["Indian Railways capex order", "Vande Bharat contract"],
     "Renewables & Solar": ["India solar PLI", "green hydrogen India capex"],
     "Water & Infra": ["Jal Jeevan Mission order", "India infrastructure capex"],
+    "New-Age Tech & Startups": ["India startup IPO Zomato Paytm Meesho Urban Company", "consumer tech profitability India"],
 }
 
 CATALYST_KEYWORDS = (
