@@ -211,8 +211,8 @@ def main():
     full_universe = load_universe()
     candidates = []
     
-    # Batch processing to prevent timeout/throttle (limited to top 250 for speed in GitHub Actions)
-    scan_limit = 850
+    # Batch processing to prevent timeout/throttle (Capped at exactly 750 stocks)
+    scan_limit = 750
     batch_size = 50
     
     processed_count = 0
