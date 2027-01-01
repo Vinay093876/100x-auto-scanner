@@ -10,17 +10,21 @@ function doPost(e) {
       sectorSheet.appendRow(["Rank", "Sector", "3M RS", "6M RS", "Timestamp"]);
       sectorSheet.getRange(1,1,1,5).setFontWeight("bold");
     }
-    sectorSheet.clearContents();
-    sectorSheet.appendRow(["Rank", "Sector", "3M RS", "6M RS", "Timestamp"]);
     var sectors = payload.sectors || [];
-    for (var i = 0; i < sectors.length; i++) {
-      var s = sectors[i];
-      sectorSheet.appendRow([i+1, s.sector, s.rs_3m, s.rs_6m, payload.timestamp]);
+    if (sectors.length > 0) {
+      sectorSheet.clearContents();
+      sectorSheet.appendRow(["Rank", "Sector", "3M RS", "6M RS", "Timestamp"]);
+      sectorSheet.getRange(1,1,1,5).setFontWeight("bold");
+      for (var i = 0; i < sectors.length; i++) {
+        var s = sectors[i];
+        sectorSheet.appendRow([i+1, s.sector, s.rs_3m, s.rs_6m, payload.timestamp]);
+      }
     }
 
     // (b) Insert non-duplicate candidates into empty rows of Bench_Watchlist (rows 2-21)
     var bw = ss.getSheetByName("Bench_Watchlist");
     if (!bw) { return ContentService.createTextOutput(JSON.stringify({ok:false,error:"Bench_Watchlist missing"})).setMimeType(ContentService.MimeType.JSON); }
+    var valOrEmpty = function(v) { return (v !== undefined && v !== null) ? v : ""; };
     var candidates = payload.candidates || [];
     var existing = {};
     for (var r = 2; r <= 21; r++) {
@@ -38,15 +42,15 @@ function doPost(e) {
       if (!ticker || existing[ticker]) continue;
       var row = emptyRows.shift();
       // A, B, D, E, G, H, L, M, N, O="No", V="No", X
-      bw.getRange(row, 1).setValue(cand.rank || "");
+      bw.getRange(row, 1).setValue(valOrEmpty(cand.rank));
       bw.getRange(row, 2).setValue(ticker);
-      bw.getRange(row, 4).setValue(cand.sector || "");
-      bw.getRange(row, 5).setValue(cand.rs_6m || "");
-      bw.getRange(row, 7).setValue(cand.revenue_growth || "");
-      bw.getRange(row, 8).setValue(cand.roe || "");
-      bw.getRange(row, 12).setValue(cand.de || "");
-      bw.getRange(row, 13).setValue(cand.peg || "");
-      bw.getRange(row, 14).setValue(cand.price || "");
+      bw.getRange(row, 4).setValue(valOrEmpty(cand.sector));
+      bw.getRange(row, 5).setValue(valOrEmpty(cand.rs_6m));
+      bw.getRange(row, 7).setValue(valOrEmpty(cand.revenue_growth));
+      bw.getRange(row, 8).setValue(valOrEmpty(cand.roe));
+      bw.getRange(row, 12).setValue(valOrEmpty(cand.de));
+      bw.getRange(row, 13).setValue(valOrEmpty(cand.peg));
+      bw.getRange(row, 14).setValue(valOrEmpty(cand.price));
       bw.getRange(row, 15).setValue("No");
       bw.getRange(row, 22).setValue("No");
       bw.getRange(row, 24).setValue(payload.timestamp);
