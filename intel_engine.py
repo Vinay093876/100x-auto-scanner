@@ -21,14 +21,15 @@ import requests
 GNEWS_RSS_BASE = "https://news.google.com/rss/search?q={query}&hl=en-IN&gl=IN&ceid=IN:en"
 
 GOVT_THEMES = {
-    "Defence": ["India defence order", "MoD contract", "Make in India defence"],
+    "AI & Data Centers": ["India AI data center investment", "GPU cloud AI India"],
+    "Semiconductors & EMS": ["India semiconductor PLI", "electronics manufacturing EMS India"],
+    "Automation & Robotics": ["industrial automation India", "robotics factory automation India"],
+    "Electricity & Grid": ["India electricity power transmission capex", "smart meter grid India"],
+    "CDMO & Pharma": ["India CDMO contract pharma", "API pharma PLI India"],
+    "Defence": ["India defence order", "MoD contract Make in India"],
     "Railways": ["Indian Railways capex order", "Vande Bharat contract"],
-    "Power & Grid": ["India power transmission capex", "renewable grid tender"],
-    "Renewables/Solar": ["India solar PLI", "green hydrogen India capex"],
-    "Semis & EMS": ["India semiconductor PLI", "electronics manufacturing India"],
-    "Data Centers": ["India data center investment", "AI infrastructure India"],
-    "Pharma/API": ["India pharma PLI", "CDMO contract India"],
-    "Water/Infra": ["Jal Jeevan Mission order", "India infrastructure capex"],
+    "Renewables & Solar": ["India solar PLI", "green hydrogen India capex"],
+    "Water & Infra": ["Jal Jeevan Mission order", "India infrastructure capex"],
 }
 
 CATALYST_KEYWORDS = (

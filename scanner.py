@@ -30,6 +30,7 @@ except ImportError:
 from intel_engine import scan_govt_themes, scan_macro_flows, scan_stock_news
 from nse_governance import NSESession, check_share_dilution
 from readiness_tracker import evaluate_readiness
+from screener_fallback import fetch_screener_fallback
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -394,6 +395,23 @@ def fundamentals_and_governance(ticker: str, nse_session: NSESession) -> dict:
         shp = nse_session.fetch_shp_governance(ticker)
         res["promoter_pledge"] = shp.get("promoter_pledge", "")
         res["fii_dii"] = shp.get("fii_dii", "")
+
+        # Screener.in free fallback for any still-missing Indian metrics
+        if (
+            res["roce"] is None
+            or res["pe"] is None
+            or not res["promoter_pledge"]
+            or not res["fii_dii"]
+        ):
+            sc = fetch_screener_fallback(ticker)
+            if res["roce"] is None and sc["roce_dec"] is not None:
+                res["roce"] = sc["roce_dec"]
+            if res["pe"] is None and sc["pe_ratio"] is not None:
+                res["pe"] = sc["pe_ratio"]
+            if not res["promoter_pledge"] and sc["promoter_pledge"]:
+                res["promoter_pledge"] = sc["promoter_pledge"]
+            if not res["fii_dii"] and sc["fii_dii"]:
+                res["fii_dii"] = sc["fii_dii"]
     except Exception as e:
         print(f"      [!] Fundamentals error for {ticker}: {e}")
     return res
@@ -522,6 +540,19 @@ def main():
             if f["de"] is not None and not (0.0 <= f["de"] < 1.5):
                 continue
 
+            # Strict Valuation Guard (aligned with Scorecard Col Y Bubble rules)
+            eff_peg = None
+            if f["pe"] is not None:
+                if f["pe"] > 100.0:
+                    continue
+                if f["rev"] is not None and f["rev"] > 0:
+                    eff_peg = round(f["pe"] / (f["rev"] * 100.0), 2)
+                    if eff_peg > 2.5:
+                        continue
+
+            top_sector_names = {s["sector"].lower() for s in top_3_sectors}
+            in_hot_sector = any(ts in f["sector"].lower() for ts in top_sector_names if ts)
+
             news = {"news_score": 50, "catalyst_hits": 0, "order_win_signal": False, "red_flag_count": 0, "red_flag_headline": ""}
             if not args.skip_news:
                 news = scan_stock_news(ticker, f["company"])
@@ -535,6 +566,7 @@ def main():
                 "nse_ticker": f"NSE:{ticker}",
                 "company": f["company"],
                 "sector": f["sector"],
+                "hot_sector": in_hot_sector,
                 "price": round(price, 2),
                 "adtv_cr": round(adtv_cr, 2),
                 "rs_6m": round(rs6 * 100, 2),
@@ -548,13 +580,13 @@ def main():
                 "dma_trend": dma_trend,                           # Col I
                 "rs_vs_smallcap": rs_label,                       # Col J
                 "volume_vcp": vol_vcp,                            # Col K
-                "promoter_pledge": f["promoter_pledge"],          # Col L (best-effort NSE SHP)
-                "fii_dii": f["fii_dii"],                          # Col M (best-effort NSE SHP)
+                "promoter_pledge": f["promoter_pledge"],          # Col L (NSE SHP / Screener fallback)
+                "fii_dii": f["fii_dii"],                          # Col M (NSE SHP / Screener fallback)
                 "dilution_audit": f["dilution_audit"],            # Col N (real share count YoY check)
                 "kill_switch": kill_switch,                       # Col O (news red-flag check)
                 "pe_ratio": f["pe"],                              # Col X
                 "de": f["de"],
-                "peg": f["peg"],
+                "peg": eff_peg if eff_peg is not None else f["peg"],
                 "news_score": news["news_score"],
                 "catalyst_hits": news["catalyst_hits"],
                 "red_flag_headline": news["red_flag_headline"],
@@ -563,11 +595,16 @@ def main():
         processed_count += len(batch)
         print(f"      Processed {processed_count}/{min(len(universe), SCAN_LIMIT)} (ADTV ok: {liquidity_passed}, Tech ok: {tech_passed})...")
 
-    # Composite ranking: 6M RS + news catalyst boost (red-flagged demoted to bottom)
-    candidates.sort(
-        key=lambda x: (0 if x["kill_switch"] == "No" else -1, x["rs_6m"] + (x["news_score"] - 50) * 0.15),
-        reverse=True,
-    )
+    # Composite ranking: 6M RS + hot-sector boost + news interest + valuation bonus (red-flagged demoted)
+    def _rank_key(x):
+        ks_ok = 0 if x["kill_switch"] == "No" else -1
+        sector_boost = 5.0 if x.get("hot_sector") else 0.0
+        news_boost = (x["news_score"] - 50) * 0.15
+        peg_val = x.get("peg")
+        val_boost = 4.0 if (peg_val is not None and 0 < peg_val <= 1.5) else (-3.0 if (peg_val is not None and peg_val > 2.0) else 0.0)
+        return (ks_ok, x["rs_6m"] + sector_boost + news_boost + val_boost)
+
+    candidates.sort(key=_rank_key, reverse=True)
     final_picks = candidates[:CANDIDATE_LIMIT]
     for i, p in enumerate(final_picks, 1):
         p["rank"] = i
@@ -591,7 +628,7 @@ def main():
         "universe_count": len(universe),
         "min_adtv_cr": MIN_ADTV_CR,
         "macro_flows": macro_flows,
-        "govt_themes": govt_themes[:5],
+        "govt_themes": govt_themes,
         "readiness_gate": readiness,
         "sectors": top_3_sectors,
         "candidates": final_picks,
