@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
-100x Indian Equity Auto-Discovery Engine (v4.0 - Nifty 750 + Full Scorecard)
-----------------------------------------------------------------------------
-Purpose : Automated Python Full-Market (Nifty Total Market 750) & Sector Momentum Scanner.
-Target  : NSE Sectoral Trends + 100x-potential Indian stocks matching the
-          `100x Model Portfolio - Quarterly Scorecard` (26-column Bench_Watchlist schema).
-Output  : JSON Webhook to Google Sheets Apps Script.
-Filters : Nifty 750 universe, >= ₹10 Cr 20D ADTV liquidity, Stage-2/200 DMA trend,
-          6M RS vs Nifty Smallcap 250 (HDFCSML250.NS), Revenue Growth, OPM, CFO/Debt, ROCE, P/E.
+100x Indian Equity Auto-Discovery Engine (v5.0 - Quant-Fund Edition)
+--------------------------------------------------------------------
+- Universe      : Nifty Total Market 750 (with Nifty 500 & built-in fallbacks)
+- Benchmark     : Nifty Smallcap 250 (HDFCSML250.NS)
+- Liquidity     : >= ₹10 Cr 20-day ADTV
+- Fundamentals  : Rev Growth, OPM, CFO & Debt, ROCE (EBIT / CE), P/E, PEG
+- Governance    : Share Dilution (>5% YoY check) + best-effort NSE Shareholding Pattern
+- Intelligence  : Government Capex/Policy Themes + FII/DII Macro Flows + Stock News & Red-Flag Kill-Switch
+- Readiness Gate: Indian POST-TAX CAGR >= 30.0% & MaxDD < 20.0% & >= 60 days & >= 15 closed trades
+                  (remains PAPER_SHADOW_AUTO until ALL gates pass)
 """
 from __future__ import annotations
 
@@ -24,6 +26,10 @@ try:
     import yfinance as yf
 except ImportError:
     yf = None
+
+from intel_engine import scan_govt_themes, scan_macro_flows, scan_stock_news
+from nse_governance import NSESession, check_share_dilution
+from readiness_tracker import evaluate_readiness
 
 # --------------------------------------------------------------------------
 # Configuration
@@ -49,7 +55,6 @@ SECTOR_INDICES = {
     "PSE": "^CNXPSE",
 }
 
-# Official Nifty Total Market 750 sources first, then Nifty 500 fallback
 NSE_LIST_URLS = [
     ("Nifty Total Market 750 (niftyindices)", "https://www.niftyindices.com/IndexConstituent/ind_niftytotalmarket_list.csv"),
     ("Nifty Total Market 750 (nsearchives)", "https://archives.nseindia.com/content/indices/ind_niftytotalmarket_list.csv"),
@@ -58,7 +63,6 @@ NSE_LIST_URLS = [
     ("Nifty 500 fallback (nsearchives)", "https://nsearchives.nseindia.com/content/indices/ind_nifty500list.csv"),
 ]
 
-# Built-in fallback universe (large-cap + mid-cap NSE majors, deduplicated)
 FALLBACK_UNIVERSE = [
     "RELIANCE", "TCS", "INFY", "HDFCBANK", "ICICIBANK", "SBIN", "BHARTIARTL",
     "LT", "ITC", "KOTAKBANK", "ASIANPAINT", "MARUTI", "SUNPHARMA", "TITAN",
@@ -309,12 +313,8 @@ def compute_roce(ticker_obj) -> float | None:
                     break
 
         total_assets = None
-        for row_name in ("Total Assets",):
-            if row_name in bs.index:
-                val = _to_float(bs.loc[row_name].iloc[0], None)
-                if val is not None:
-                    total_assets = val
-                    break
+        if "Total Assets" in bs.index:
+            total_assets = _to_float(bs.loc["Total Assets"].iloc[0], None)
 
         curr_liab = None
         for row_name in ("Current Liabilities", "Total Current Liabilities"):
@@ -329,14 +329,13 @@ def compute_roce(ticker_obj) -> float | None:
         cap_employed = total_assets - curr_liab
         if cap_employed <= 0:
             return None
-        roce = ebit / cap_employed
-        return round(float(roce), 4)
+        return round(float(ebit / cap_employed), 4)
     except Exception:
         return None
 
 
-def fundamentals_info(ticker: str) -> dict:
-    """Fetch full 100x scorecard fundamentals with safe None/NaN coercion."""
+def fundamentals_and_governance(ticker: str, nse_session: NSESession) -> dict:
+    """Fetch fundamentals + real share dilution + best-effort NSE shareholding pattern."""
     res = {
         "company": ticker,
         "rev": None,
@@ -350,6 +349,9 @@ def fundamentals_info(ticker: str) -> dict:
         "peg": None,
         "price": 0.0,
         "sector": "Other",
+        "dilution_audit": "",
+        "promoter_pledge": "",
+        "fii_dii": "",
     }
     if yf is None:
         return res
@@ -357,6 +359,7 @@ def fundamentals_info(ticker: str) -> dict:
         t = yf.Ticker(_safe_ticker(ticker))
         info = t.info or {}
         res["company"] = str(info.get("shortName") or info.get("longName") or ticker).strip()
+
         rev = _to_float(info.get("revenueGrowth"), None)
         res["rev"] = round(rev, 4) if rev is not None else None
 
@@ -386,6 +389,11 @@ def fundamentals_info(ticker: str) -> dict:
         res["sector"] = str(info.get("sector") or "Other")
 
         res["roce"] = compute_roce(t)
+        res["dilution_audit"] = check_share_dilution(t)
+
+        shp = nse_session.fetch_shp_governance(ticker)
+        res["promoter_pledge"] = shp.get("promoter_pledge", "")
+        res["fii_dii"] = shp.get("fii_dii", "")
     except Exception as e:
         print(f"      [!] Fundamentals error for {ticker}: {e}")
     return res
@@ -393,7 +401,7 @@ def fundamentals_info(ticker: str) -> dict:
 
 def load_universe() -> tuple[list[str], str]:
     """Fetch Nifty Total Market 750 universe with Nifty 500 and built-in fallbacks."""
-    print("[1/3] Fetching Nifty Total Market 750 Universe...")
+    print("[1/4] Fetching Nifty Total Market 750 Universe...")
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
         "Accept": "text/csv,text/plain,*/*",
@@ -418,22 +426,33 @@ def load_universe() -> tuple[list[str], str]:
     return deduped_fb, "built-in fallback universe"
 
 
-# --- Main Logic ---
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--skip-news", action="store_true")
     args = parser.parse_args()
 
-    print("\n" + "=" * 64)
-    print("100X INDIAN EQUITY AUTO-DISCOVERY ENGINE (NIFTY 750 | ADTV >= ₹10 Cr)")
-    print("=" * 64)
+    print("\n" + "=" * 68)
+    print("100X QUANT-FUND AUTO-DISCOVERY ENGINE v5.0 (NIFTY 750 | ADTV >= ₹10 Cr)")
+    print("=" * 68)
 
-    # 1. Load Universe
+    # 1. Universe
     universe, source = load_universe()
     print(f"   Universe: {source} ({len(universe)} symbols)")
 
-    # 2. Benchmark & Sector Radar
-    print("\n[2/3] Analyzing Sector Momentum & Smallcap 250 Benchmark...")
+    # 2. Macro, Govt Capex Themes & FII/DII News Radar
+    govt_themes = []
+    macro_flows = {"sentiment": "Skipped", "headline_count": 0}
+    if not args.skip_news:
+        print("\n[2/4] Scanning Government Capex Themes & FII/DII Flows (RSS)...")
+        govt_themes = scan_govt_themes()
+        macro_flows = scan_macro_flows()
+        print(f"      Macro / FII-DII Flow Sentiment: {macro_flows['sentiment']}")
+        for t in govt_themes[:3]:
+            print(f"      Theme: {t['theme']:<18} | Score: {t['theme_score']:>3} | Headlines: {t['headline_count']}")
+
+    # 3. Benchmark & Sector Radar
+    print("\n[3/4] Analyzing Sector Momentum & Smallcap 250 Benchmark...")
     idx_symbols = list(SECTOR_INDICES.values()) + [BENCHMARK_SYMBOL, BENCHMARK_FALLBACK]
     sector_map = download_data_yf(idx_symbols)
 
@@ -459,13 +478,12 @@ def main():
 
     sector_ranks.sort(key=lambda x: x["rs_6m"], reverse=True)
     top_3_sectors = sector_ranks[:3]
-    if not top_3_sectors:
-        print("      [!] No sector index data returned.")
     for i, s in enumerate(top_3_sectors, 1):
         print(f"      {i}. {s['sector']:<10} | 3M RS: {s['rs_3m']:>6}% | 6M RS: {s['rs_6m']:>6}%")
 
-    # 3. Candidate Discovery (Nifty 750, ₹10 Cr ADTV, Trend + RS pre-filter)
-    print(f"\n[3/3] Scanning up to {min(len(universe), SCAN_LIMIT)} stocks (ADTV >= ₹{MIN_ADTV_CR:.0f} Cr)...")
+    # 4. Candidate Discovery (Nifty 750, ₹10 Cr ADTV, Trend + RS + Fundamentals + News Kill-Switch)
+    print(f"\n[4/4] Scanning up to {min(len(universe), SCAN_LIMIT)} stocks (ADTV >= ₹{MIN_ADTV_CR:.0f} Cr)...")
+    nse_session = NSESession()
     candidates = []
     batch_size = 30
     processed_count = 0
@@ -497,15 +515,21 @@ def main():
 
             vol_vcp = classify_volume_vcp(df)
             rs_label = classify_rs_label(rs6)
-            f = fundamentals_info(ticker)
+            f = fundamentals_and_governance(ticker, nse_session)
 
-            # Reject clearly broken fundamentals (keep None so Pending Fundamentals works honestly)
             if f["rev"] is not None and f["rev"] < 0.10:
                 continue
             if f["de"] is not None and not (0.0 <= f["de"] < 1.5):
                 continue
 
+            news = {"news_score": 50, "catalyst_hits": 0, "order_win_signal": False, "red_flag_count": 0, "red_flag_headline": ""}
+            if not args.skip_news:
+                news = scan_stock_news(ticker, f["company"])
+
+            # Hard Kill-Switch if severe governance / legal / auditor red flag in news
+            kill_switch = "Yes" if news["red_flag_count"] > 0 else "No"
             price = f["price"] if f["price"] > 0 else float(_extract_close(df).iloc[-1])
+
             candidates.append({
                 "ticker": ticker,
                 "nse_ticker": f"NSE:{ticker}",
@@ -514,54 +538,71 @@ def main():
                 "price": round(price, 2),
                 "adtv_cr": round(adtv_cr, 2),
                 "rs_6m": round(rs6 * 100, 2),
-                # Exact 26-column Scorecard / Bench_Watchlist fields
-                "rev_growth_dec": f["rev"],                       # Col D (decimal: 0.26 = 26%)
+                "rev_growth_dec": f["rev"],                       # Col D (decimal)
                 "revenue_growth": round(f["rev"] * 100, 1) if f["rev"] is not None else "",
                 "opm_status": f["opm_status"],                    # Col E
-                "order_book": "",                                 # Col F (manual/filing parser — never fake)
+                "order_book": "",                                 # Col F (exact value from filings only)
+                "order_win_signal": news["order_win_signal"],     # News hint for Col F review
                 "cfo_debt": f["cfo_debt"],                        # Col G
-                "roce_dec": f["roce"],                            # Col H (decimal: 0.22 = 22%)
+                "roce_dec": f["roce"],                            # Col H (decimal)
                 "dma_trend": dma_trend,                           # Col I
                 "rs_vs_smallcap": rs_label,                       # Col J
                 "volume_vcp": vol_vcp,                            # Col K
-                "promoter_pledge": "",                            # Col L (NSE SHP required)
-                "fii_dii": "",                                    # Col M (NSE SHP required)
-                "dilution_audit": "",                             # Col N (NSE filing required)
-                "kill_switch": "No",                              # Col O
+                "promoter_pledge": f["promoter_pledge"],          # Col L (best-effort NSE SHP)
+                "fii_dii": f["fii_dii"],                          # Col M (best-effort NSE SHP)
+                "dilution_audit": f["dilution_audit"],            # Col N (real share count YoY check)
+                "kill_switch": kill_switch,                       # Col O (news red-flag check)
                 "pe_ratio": f["pe"],                              # Col X
                 "de": f["de"],
                 "peg": f["peg"],
+                "news_score": news["news_score"],
+                "catalyst_hits": news["catalyst_hits"],
+                "red_flag_headline": news["red_flag_headline"],
             })
 
         processed_count += len(batch)
         print(f"      Processed {processed_count}/{min(len(universe), SCAN_LIMIT)} (ADTV ok: {liquidity_passed}, Tech ok: {tech_passed})...")
 
-    # Rank by 6M RS vs Smallcap 250
-    candidates.sort(key=lambda x: x["rs_6m"], reverse=True)
+    # Composite ranking: 6M RS + news catalyst boost (red-flagged demoted to bottom)
+    candidates.sort(
+        key=lambda x: (0 if x["kill_switch"] == "No" else -1, x["rs_6m"] + (x["news_score"] - 50) * 0.15),
+        reverse=True,
+    )
     final_picks = candidates[:CANDIDATE_LIMIT]
     for i, p in enumerate(final_picks, 1):
         p["rank"] = i
-        rev_str = f"{p['revenue_growth']}%" if p["revenue_growth"] != "" else "N/A"
-        roce_str = f"{round(p['roce_dec']*100,1)}%" if p["roce_dec"] is not None else "N/A"
-        pe_str = str(p["pe_ratio"]) if p["pe_ratio"] is not None else "N/A"
         print(
             f"      #{i:<2} {p['ticker']:<12} | {p['dma_trend']:<10} | RS: {p['rs_6m']:>6}% "
-            f"| ADTV: ₹{p['adtv_cr']:>6.1f}Cr | Rev: {rev_str:<6} | ROCE: {roce_str:<6} | P/E: {pe_str}"
+            f"| News: {p['news_score']:>3} | KS: {p['kill_switch']:<3} | ADTV: ₹{p['adtv_cr']:>6.1f}Cr"
         )
 
-    # 4. Payload Delivery
+    readiness = evaluate_readiness("state/shadow_state.json")
+    print(
+        f"\n[GATE] Status: {readiness['status']} | Days: {readiness['days_tracked']}/{readiness['min_days_required']} "
+        f"| Post-Tax CAGR: {readiness['post_tax_cagr_pct']}% (target >= {readiness['target_cagr_pct']}%) "
+        f"| MaxDD: {readiness['max_drawdown_pct']}% (limit < {readiness['max_allowed_dd_pct']}%)"
+    )
+
     payload = {
         "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "version": "5.0",
         "benchmark": active_bench,
         "universe_source": source,
         "universe_count": len(universe),
         "min_adtv_cr": MIN_ADTV_CR,
+        "macro_flows": macro_flows,
+        "govt_themes": govt_themes[:5],
+        "readiness_gate": readiness,
         "sectors": top_3_sectors,
         "candidates": final_picks,
     }
 
+    os.makedirs("state", exist_ok=True)
+    with open("state/latest_scan.json", "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
+
     if args.dry_run:
-        print("\n[DRY RUN] Payload:\n" + json.dumps(payload, indent=2))
+        print("\n[DRY RUN] Saved snapshot to state/latest_scan.json")
         return
 
     webhook_url = os.environ.get("SHEET_WEBHOOK_URL")
