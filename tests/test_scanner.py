@@ -48,6 +48,7 @@ class TestQuantScannerV52(unittest.TestCase):
             "Automation & Robotics",
             "Electricity & Grid",
             "CDMO & Pharma",
+            "New-Age Tech & Startups",
         ):
             self.assertIn(theme, ie.GOVT_THEMES)
         html = (

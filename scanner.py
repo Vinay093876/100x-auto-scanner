@@ -559,15 +559,11 @@ def main():
         if f["de"] is not None and not (0.0 <= f["de"] < 1.5):
             continue
 
-        # Strict Valuation Guard (aligned with Scorecard Col Y Bubble rules)
+        # Compute PEG for reference only — never hard-block high-P/E/new-age startups here.
+        # Valuation scoring & gating lives in the Sheet's own Valuation Guard (Col Y).
         eff_peg = None
-        if f["pe"] is not None:
-            if f["pe"] > 100.0:
-                continue
-            if f["rev"] is not None and f["rev"] > 0:
-                eff_peg = round(f["pe"] / (f["rev"] * 100.0), 2)
-                if eff_peg > 2.5:
-                    continue
+        if f["pe"] is not None and f["rev"] is not None and f["rev"] > 0:
+            eff_peg = round(f["pe"] / (f["rev"] * 100.0), 2)
 
         in_hot_sector = any(ts in f["sector"].lower() for ts in top_sector_names if ts)
 
